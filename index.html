@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>הנגן שלי</title>
+<meta name="claude:search" content="נגן מוזיקה אישי בעברית: מוסיפים קובצי שמע מהטלפון, מסדרים בפלייליסטים ומנגנים. A personal offline-style music player with playlists.">
+<style>
+:root{color-scheme:light;--bg:#f6f5fa;--card:#fff;--text:#17151f;--muted:#6b6878;--accent:#6d3df5;--on:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#100f16;--card:#1c1a26;--text:#f2f1f7;--muted:#a3a0b3;--accent:#9d7bff;--on:#100f16}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#100f16;--card:#1c1a26;--text:#f2f1f7;--muted:#a3a0b3;--accent:#9d7bff;--on:#100f16}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif;padding:16px 16px 130px}
+button,select,input,.add{font:inherit;color:var(--text);background:var(--card);border:0;border-radius:10px;padding:10px 12px}
+.add,.on{background:var(--accent);color:var(--on)}
+.row{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+.song{flex:1;min-width:0;text-align:right;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+select{width:64px}
+#bar{position:fixed;bottom:0;left:0;right:0;background:var(--card);padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px))}
+#bar div{display:flex;gap:12px;justify-content:center;direction:ltr;margin-top:8px}
+#now,#msg{text-align:center;color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>הנגן שלי</h1>
+<form class="row" id="search"><input id="q" type="search" placeholder="חפש באנגלית, למשל piano" style="flex:1;min-width:0"><button class="add">חפש</button></form>
+<div id="results"></div>
+<div class="row"><input id="name" placeholder="פלייליסט חדש" style="flex:1;min-width:0"><button id="create">צור</button></div>
+<div class="row" id="tabs" style="overflow-x:auto"></div>
+<p id="msg"></p>
+<div id="list"></div>
+<div id="bar"><div id="now">לא מתנגן כלום</div><div><button id="prev">⏮</button><button id="play">▶️</button><button id="next">⏭</button></div></div>
+<audio id="audio"></audio>
+<script>
+const $=id=>document.getElementById(id);
+let db,songs=[],lists=[],view=null,queue=[],current=null,url=null;
+const audio=$('audio');
+const say=t=>$('msg').textContent=t;
+const store=(s,mode='readonly')=>db.transaction(s,mode).objectStore(s);
+const wait=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const el=(tag,text,fn,cls)=>{const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;if(cls)e.className=cls;return e};
+
+async function load(){
+  songs=await wait(store('songs').getAll());
+  lists=await wait(store('lists').getAll());
+  render();
+}
+function shown(){
+  if(!view)return songs;
+  const p=lists.find(l=>l.id===view);
+  return p?p.ids.map(i=>songs.find(s=>s.id===i)).filter(Boolean):songs;
+}
+function render(){
+  $('tabs').replaceChildren(el('button','כל השירים',()=>{view=null;render()},view?'':'on'),
+    ...lists.map(l=>el('button',l.name,()=>{view=l.id;render()},view===l.id?'on':'')));
+  const items=shown();
+  $('list').replaceChildren(...items.map(s=>{
+    const row=el('div','',null,'row');
+    row.append(el('button',s.title,()=>{queue=items.map(x=>x.id);start(s.id)},'song'+(s.id===current?' on':'')));
+    if(!view&&lists.length){
+      const sel=document.createElement('select');
+      sel.append(new Option('+',''),...lists.map(l=>new Option(l.name,l.id)));
+      sel.onchange=async()=>{
+        const l=lists.find(x=>x.id===sel.value);
+        if(l&&!l.ids.includes(s.id)){l.ids.push(s.id);await wait(store('lists','readwrite').put(l));say('נוסף אל '+l.name)}
+        sel.value='';
+      };
+      row.append(sel);
+    }
+    let sure=false;
+    const del=el('button','✕',async()=>{
+      if(!sure){sure=true;del.textContent='בטוח?';return}
+      if(view){const l=lists.find(x=>x.id===view);l.ids=l.ids.filter(i=>i!==s.id);await wait(store('lists','readwrite').put(l))}
+      else{
+        await wait(store('songs','readwrite').delete(s.id));
+        queue=queue.filter(i=>i!==s.id);
+        if(current===s.id){audio.pause();audio.removeAttribute('src');current=null;$('now').textContent='לא מתנגן כלום'}
+      }
+      load();
+    });
+    row.append(del);
+    return row;
+  }));
+  if(!items.length)$('list').textContent=view?'הפלייליסט ריק. הוסף שירים מ״כל השירים״.':'אין עדיין שירים שמורים.';
+}
+function start(id){
+  const s=songs.find(x=>x.id===id);
+  if(!s)return;
+  if(url)URL.revokeObjectURL(url);
+  url=URL.createObjectURL(s.file);
+  current=id;audio.src=url;
+  audio.play().catch(()=>say('לא ניתן לנגן את הקובץ'));
+  $('now').textContent=s.title;
+  if('mediaSession'in navigator)navigator.mediaSession.metadata=new MediaMetadata({title:s.title});
+  render();
+}
+function skip(n){
+  if(queue.length)start(queue[(queue.indexOf(current)+n+queue.length)%queue.length]);
+}
+$('play').onclick=()=>{if(!current){queue=shown().map(s=>s.id);skip(1)}else audio.paused?audio.play():audio.pause()};
+$('prev').onclick=()=>skip(-1);
+$('next').onclick=()=>skip(1);
+audio.onplay=()=>$('play').textContent='⏸';
+audio.onpause=()=>$('play').textContent='▶️';
+audio.onended=()=>skip(1);
+if('mediaSession'in navigator){
+  navigator.mediaSession.setActionHandler('previoustrack',()=>skip(-1));
+  navigator.mediaSession.setActionHandler('nexttrack',()=>skip(1));
+}
+$('search').onsubmit=async e=>{
+  e.preventDefault();
+  const q=$('q').value.trim();
+  if(!q){$('results').replaceChildren();return}
+  say('מחפש...');
+  try{
+    const r=await fetch('https://api.openverse.org/v1/audio/?source=jamendo&page_size=20&q='+encodeURIComponent(q));
+    if(!r.ok)throw 0;
+    const {results}=await r.json();
+    say(results.length?'':'לא נמצאו תוצאות');
+    $('results').replaceChildren(...results.map(t=>{
+      const row=el('div','',null,'row');
+      const title=(t.title||'ללא שם')+' · '+(t.creator||'')+' (CC '+(t.license||'')+')';
+      const btn=el('button',songs.some(x=>x.id===t.id)?'✓':'שמור',async()=>{
+        if(songs.some(x=>x.id===t.id))return;
+        btn.disabled=true;btn.textContent='...';
+        try{
+          const a=await fetch(t.url);
+          if(!a.ok)throw 0;
+          await wait(store('songs','readwrite').put({id:t.id,title,file:await a.blob()}));
+          btn.textContent='✓';await load();
+        }catch{btn.textContent='שמור';say('ההורדה נכשלה, נסה שיר אחר')}
+        btn.disabled=false;
+      });
+      row.append(el('span',title,null,'song'),btn);
+      return row;
+    }));
+  }catch{say('החיפוש נכשל. בדוק את החיבור לאינטרנט')}
+};
+$('create').onclick=async()=>{
+  const name=$('name').value.trim();
+  if(!name)return;
+  await wait(store('lists','readwrite').put({id:String(Date.now()),name,ids:[]}));
+  $('name').value='';load();
+};
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+navigator.storage?.persist?.();
+try{
+  const open=indexedDB.open('player',1);
+  open.onupgradeneeded=()=>{open.result.createObjectStore('songs',{keyPath:'id'});open.result.createObjectStore('lists',{keyPath:'id'})};
+  wait(open).then(d=>{db=d;load()}).catch(()=>say('לא ניתן לשמור נתונים בדפדפן הזה'));
+}catch{say('לא ניתן לשמור נתונים בדפדפן הזה')}
+</script>
+</body>
+</html>
